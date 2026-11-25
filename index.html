@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RFS Risk Calculator — Refeeding Syndrome in Critically Ill Patients</title>
+<meta name="description" content="Web-based risk calculator for refeeding syndrome in critically ill patients, based on an ensemble of random forest models.">
+<style>
+  :root{
+    --ink:#1f2933; --muted:#65727f; --line:#dfe4ea; --bg:#f5f7f9; --card:#ffffff;
+    --accent:#2c5f8a; --accent-soft:#eaf1f7;
+    --high:#b03a2e; --low:#1e7a4b;
+    --radius:12px;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+    color:var(--ink); background:var(--bg); line-height:1.55; font-size:16px;
+    -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:1180px;margin:0 auto;padding:0 20px}
+
+  header{background:var(--card);border-bottom:1px solid var(--line)}
+  .head-inner{padding:26px 0 22px}
+  h1{font-size:22px;line-height:1.3;margin:0 0 6px;font-weight:650;letter-spacing:-.01em}
+  .sub{margin:0;color:var(--muted);font-size:14.5px}
+  .tag{
+    display:inline-block;margin-top:10px;padding:3px 9px;border-radius:999px;
+    background:var(--accent-soft);color:var(--accent);font-size:12.5px;font-weight:600;
+    letter-spacing:.02em
+  }
+
+  main{padding:26px 0 40px}
+  .grid{display:grid;grid-template-columns:390px minmax(0,1fr);gap:24px;align-items:start}
+  @media (max-width:920px){ .grid{grid-template-columns:1fr} }
+
+  .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:20px 20px 18px}
+  .card + .card{margin-top:24px}
+  .card h2{font-size:15px;font-weight:650;margin:0 0 14px;letter-spacing:.01em}
+  .card h3{font-size:14px;font-weight:650;margin:0 0 12px;color:var(--ink)}
+
+  .field{margin-bottom:12px}
+  .field label{display:block;font-size:13.5px;color:#44515e;margin-bottom:4px;font-weight:500}
+  select,input[type=number]{
+    width:100%;padding:8px 10px;font-size:14.5px;font-family:inherit;color:var(--ink);
+    background:#fff;border:1px solid #cfd8e1;border-radius:8px;outline:none;
+  }
+  select:focus,input[type=number]:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(44,95,138,.14)}
+  .hint{font-size:12px;color:var(--muted);margin-top:3px}
+
+  .actions{display:flex;gap:10px;margin-top:18px}
+  button{font-family:inherit;font-size:14.5px;font-weight:600;padding:10px 16px;border-radius:9px;
+    border:1px solid transparent;cursor:pointer;transition:background .15s,border-color .15s}
+  .btn-primary{background:var(--accent);color:#fff;flex:1}
+  .btn-primary:hover{background:#25507a}
+  .btn-primary:disabled{background:#9fb4c7;cursor:not-allowed}
+  .btn-ghost{background:#fff;color:#44515e;border-color:#cfd8e1}
+  .btn-ghost:hover{background:#f3f6f9}
+
+  .result-empty{color:var(--muted);font-size:14.5px;padding:6px 0}
+  .prob{font-size:54px;font-weight:700;line-height:1.1;letter-spacing:-.02em;margin:2px 0 6px}
+  .prob.high{color:var(--high)}
+  .prob.low{color:var(--low)}
+  .prob-label{font-size:14px;color:#44515e}
+  .chip{display:inline-block;padding:3px 10px;border-radius:999px;font-size:13px;font-weight:700}
+  .chip.high{background:#fbeae8;color:var(--high)}
+  .chip.low{background:#e8f5ee;color:var(--low)}
+  .meta{font-size:13.5px;color:var(--muted);margin-top:10px}
+  .meta div{margin-top:3px}
+
+  .gauge{position:relative;height:10px;background:#e9eef3;border-radius:999px;margin:18px 0 6px;overflow:visible}
+  .gauge-fill{position:absolute;left:0;top:0;bottom:0;border-radius:999px;background:var(--low);transition:width .45s ease,background .3s}
+  .gauge-fill.high{background:var(--high)}
+  .gauge-cut{position:absolute;top:-4px;bottom:-4px;width:2px;background:#8a97a4}
+  .gauge-scale{display:flex;justify-content:space-between;font-size:11.5px;color:var(--muted);margin-top:9px}
+  .gauge-scale .mid{color:#8a97a4}
+
+  .stale{margin-top:14px;padding:8px 11px;border-radius:8px;background:#fdf6e3;color:#8a6d1f;
+    font-size:13px;border:1px solid #f2e3b8}
+  .errors{margin:0;padding-left:18px;color:var(--high);font-size:14px}
+  .errors li{margin:3px 0}
+
+  .fig{margin-top:8px}
+  .fig img{width:100%;height:auto;display:block;border:1px solid var(--line);border-radius:10px;background:#fff}
+  .fig figcaption{font-size:12.5px;color:var(--muted);margin-top:6px}
+
+  details{margin-top:16px;font-size:13.5px;color:#44515e}
+  details summary{cursor:pointer;font-weight:600;color:var(--accent)}
+  details p{margin:8px 0 0}
+
+  footer{border-top:1px solid var(--line);background:var(--card);padding:22px 0 34px;margin-top:10px}
+  .disclaimer{font-size:12.8px;color:var(--muted);line-height:1.65;max-width:900px}
+  .foot-meta{font-size:12.5px;color:#94a1ae;margin-top:12px}
+
+  @media print{
+    body{background:#fff}
+    .actions,footer .foot-meta{display:none}
+    .card{break-inside:avoid;border-color:#ccc}
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap head-inner">
+    <h1>Prediction of Refeeding Syndrome (RFS) in Critically Ill Patients</h1>
+    <p class="sub">A web-based risk calculator based on an ensemble of random forest models</p>
+    <span class="tag">For research and educational use</span>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="grid">
+
+    <!-- ------------------------------------------------ inputs -->
+    <form class="card" id="form" autocomplete="off" novalidate>
+      <h2>Patient variables</h2>
+
+      <div class="field">
+        <label for="insulin">Insulin type</label>
+        <select id="insulin" name="insulin">
+          <option>Short-acting</option>
+          <option>None</option>
+          <option>Mixed</option>
+          <option>Long-acting</option>
+          <option>Intermediate-acting</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label for="antibiotic">Antibiotic class</label>
+        <select id="antibiotic" name="antibiotic">
+          <option>None</option>
+          <option>Macrolides</option>
+          <option>Quinolones</option>
+          <option>Two or more agents</option>
+          <option>Other</option>
+          <option>Penicillins</option>
+          <option>Cephalosporins</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label for="nrs2002">NRS-2002 score</label>
+        <input type="number" id="nrs2002" name="nrs2002" value="3" min="0" max="7" step="1">
+        <div class="hint">0–7</div>
+      </div>
+
+      <div class="field">
+        <label for="apache">APACHE II score</label>
+        <input type="number" id="apache" name="apache" value="15" min="0" max="80" step="1">
+        <div class="hint">0–80</div>
+      </div>
+
+      <div class="field">
+        <label for="sofa">SOFA score</label>
+        <input type="number" id="sofa" name="sofa" value="4" min="0" max="30" step="1">
+        <div class="hint">0–30</div>
+      </div>
+
+      <div class="field">
+        <label for="phosphatePre">Pre-feeding phosphate (mmol/L)</label>
+        <input type="number" id="phosphatePre" name="phosphatePre" value="1.0" min="0.1" max="5" step="0.01">
+        <div class="hint">0.1–5</div>
+      </div>
+
+      <div class="field">
+        <label for="albuminPre">Pre-feeding albumin (g/L)</label>
+        <input type="number" id="albuminPre" name="albuminPre" value="35" min="0" max="60" step="0.1">
+        <div class="hint">0–60</div>
+      </div>
+
+      <div class="field">
+        <label for="potassiumPost">Post-feeding potassium (mmol/L)</label>
+        <input type="number" id="potassiumPost" name="potassiumPost" value="4.0" min="0.5" max="8" step="0.01">
+        <div class="hint">0.5–8</div>
+      </div>
+
+      <div class="field">
+        <label for="albuminPost">Post-feeding albumin (g/L)</label>
+        <input type="number" id="albuminPost" name="albuminPost" value="35" min="0" max="60" step="0.1">
+        <div class="hint">0–60</div>
+      </div>
+
+      <div class="field">
+        <label for="nutrition">Enteral formula type</label>
+        <select id="nutrition" name="nutrition">
+          <option>Short-peptide formula</option>
+          <option>Mixed</option>
+          <option>Other</option>
+          <option>Whole-protein formula</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label for="calorie">Caloric intake (% of target)</label>
+        <select id="calorie" name="calorie">
+          <option>&lt;25% of target</option>
+          <option>25-80% of target</option>
+          <option>80-100% of target</option>
+          <option>&gt;100% of target</option>
+        </select>
+      </div>
+
+      <div class="actions">
+        <button type="submit" class="btn-primary" id="predictBtn" disabled>Predict</button>
+        <button type="button" class="btn-ghost" id="resetBtn">Reset</button>
+      </div>
+    </form>
+
+    <!-- ------------------------------------------------ results -->
+    <div>
+      <section class="card">
+        <h2>Predicted risk</h2>
+        <div id="result" aria-live="polite">
+          <div class="result-empty">Loading model…</div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h3>Variable importance</h3>
+        <figure class="fig">
+          <img src="assets/fig-importance.png" alt="Bar chart of variable importance, ranked by mean decrease in Gini." loading="lazy">
+        </figure>
+      </section>
+
+      <section class="card">
+        <h3>Discrimination</h3>
+        <figure class="fig">
+          <img src="assets/fig-roc.png" alt="Receiver operating characteristic curves for the training and test sets." loading="lazy">
+        </figure>
+      </section>
+
+      <section class="card">
+        <details>
+          <summary>Model details</summary>
+          <p>Ensemble of 5 random forest models, each grown with 1,000 trees (5,000 trees in total).
+             Predictions are the mean predicted probability across the 5 models; the interval shown is
+             the range across them. The decision cut-off is the Youden-optimal threshold derived in the
+             development cohort.</p>
+          <p>Discrimination: training set AUC 0.899, test set AUC 0.807. Observed RFS rate in the
+             development cohort: 40.0%.</p>
+          <p>This page evaluates the model entirely in your browser. No input is transmitted or stored
+             anywhere.</p>
+        </details>
+      </section>
+    </div>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p class="disclaimer">
+      This calculator was developed in a retrospective cohort of critically ill patients and is intended
+      for research and educational purposes only. Predicted probabilities are model estimates and do not
+      replace clinical judgement or constitute medical advice.
+    </p>
+    <p class="foot-meta" id="footMeta">Static implementation v1.0</p>
+  </div>
+</footer>
+
+<script src="assets/model.js"></script>
+<script src="assets/scorer.js"></script>
+<script>
+(function () {
+  'use strict';
+
+  var DEFAULTS = {
+    insulin: 'Short-acting', antibiotic: 'None', nutrition: 'Short-peptide formula',
+    calorie: '<25% of target', nrs2002: 3, apache: 15, sofa: 4,
+    phosphatePre: 1.0, albuminPre: 35, potassiumPost: 4.0, albuminPost: 35
+  };
+
+  /* same validation rules as the Shiny app */
+  var RULES = [
+    { id: 'nrs2002',       lo: 0,   hi: 7,  label: 'NRS-2002 score' },
+    { id: 'apache',        lo: 0,   hi: 80, label: 'APACHE II score' },
+    { id: 'sofa',          lo: 0,   hi: 30, label: 'SOFA score' },
+    { id: 'phosphatePre',  lo: 0.1, hi: 5,  label: 'Pre-feeding phosphate (mmol/L)' },
+    { id: 'albuminPre',    lo: 0,   hi: 60, label: 'Pre-feeding albumin (g/L)' },
+    { id: 'potassiumPost', lo: 0.5, hi: 8,  label: 'Post-feeding potassium (mmol/L)' },
+    { id: 'albuminPost',   lo: 0,   hi: 60, label: 'Post-feeding albumin (g/L)' }
+  ];
+  var NUMERIC = RULES.map(function (r) { return r.id; });
+  var SELECTS = ['insulin', 'antibiotic', 'nutrition', 'calorie'];
+
+  var form = document.getElementById('form');
+  var resultEl = document.getElementById('result');
+  var predictBtn = document.getElementById('predictBtn');
+  var resetBtn = document.getElementById('resetBtn');
+  var ready = false, lastSig = null, threshold = 0.4645;
+
+  function fmtPct(x, d) { return (x * 100).toFixed(d === undefined ? 1 : d) + '%'; }
+  function $(id) { return document.getElementById(id); }
+
+  function readInputs() {
+    var o = {};
+    SELECTS.forEach(function (k) { o[k] = $(k).value; });
+    NUMERIC.forEach(function (k) { o[k] = $(k).value.trim(); });
+    return o;
+  }
+
+  function validate(raw) {
+    var bad = [];
+    RULES.forEach(function (r) {
+      var v = raw[r.id];
+      if (v === '' || !isFinite(Number(v))) {
+        bad.push(r.label + ' is not a valid number');
+      } else {
+        var x = Number(v);
+        if (x < r.lo || x > r.hi) {
+          bad.push(r.label + ' should be between ' + r.lo + ' and ' + r.hi + ' (entered: ' + v + ')');
+        }
+      }
+    });
+    return bad;
+  }
+
+  function message(html) {
+    resultEl.innerHTML = '<div class="result-empty">' + html + '</div>';
+  }
+
+  function renderError(list) {
+    resultEl.innerHTML =
+      '<div style="color:var(--high);font-weight:650;margin-bottom:6px">Please correct the following:</div>' +
+      '<ul class="errors">' + list.map(function (m) { return '<li>' + m + '</li>'; }).join('') + '</ul>';
+  }
+
+  function render(pred) {
+    var pct = pred.p, cls = pred.high ? 'high' : 'low';
+    var cut = threshold * 100;
+    var html = '';
+    html += '<div class="prob-label">Predicted probability of RFS:</div>';
+    html += '<div class="prob ' + cls + '">' + fmtPct(pct) + '</div>';
+    html += '<div style="font-size:15.5px;margin-top:2px">Risk category: ' +
+            '<span class="chip ' + cls + '">' + (pred.high ? 'High risk' : 'Low risk') + '</span>' +
+            ' <span class="meta" style="display:inline;margin:0">(cut-off ' + threshold.toFixed(4) + ')</span></div>';
+    html += '<div class="gauge"><div class="gauge-fill ' + cls + '" style="width:' +
+            Math.max(1.2, Math.min(100, pct * 100)).toFixed(1) + '%"></div>' +
+            '<div class="gauge-cut" style="left:' + cut.toFixed(2) + '%"></div></div>';
+    html += '<div class="gauge-scale"><span>0%</span><span class="mid">cut-off ' +
+            (threshold * 100).toFixed(1) + '%</span><span>100%</span></div>';
+    html += '<div class="meta">';
+    html += '<div>Range across the 5 individual random forest models: ' +
+            fmtPct(pred.lo) + ' to ' + fmtPct(pred.hi) + '</div>';
+    if (pred.baseline) {
+      html += '<div>For reference, the observed RFS rate in the development cohort was ' +
+              fmtPct(pred.baseline) + '.</div>';
+    }
+    html += '</div>';
+    html += '<div id="staleNote"></div>';
+    resultEl.innerHTML = html;
+  }
+
+  function markStale(on) {
+    var box = document.getElementById('staleNote');
+    if (!box) return;
+    box.innerHTML = on
+      ? '<div class="stale">Note: inputs have changed since this prediction. Click “Predict” again to update.</div>'
+      : '';
+  }
+
+  function signature(raw) { return NUMERIC.concat(SELECTS).map(function (k) { return raw[k]; }).join('|'); }
+
+  form.addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    if (!ready) return;
+    var raw = readInputs();
+    var bad = validate(raw);
+    if (bad.length) { renderError(bad); lastSig = null; return; }
+    try {
+      var inp = { insulin: raw.insulin, antibiotic: raw.antibiotic, nutrition: raw.nutrition,
+                  calorie: raw.calorie };
+      NUMERIC.forEach(function (k) { inp[k] = Number(raw[k]); });
+      var pred = window.RFS.predict(inp);
+      threshold = pred.threshold;
+      render(pred);
+      lastSig = signature(raw);
+    } catch (err) {
+      renderError(['Prediction failed: ' + err.message]);
+      lastSig = null;
+    }
+  });
+
+  form.addEventListener('input', function () {
+    if (lastSig === null) return;
+    markStale(signature(readInputs()) !== lastSig);
+  });
+  form.addEventListener('change', function () {
+    if (lastSig === null) return;
+    markStale(signature(readInputs()) !== lastSig);
+  });
+
+  resetBtn.addEventListener('click', function () {
+    SELECTS.forEach(function (k) { $(k).value = DEFAULTS[k]; });
+    NUMERIC.forEach(function (k) { $(k).value = DEFAULTS[k]; });
+    lastSig = null;
+    if (ready) message('Enter the patient variables and click “Predict”.');
+    else message('Loading model…');
+  });
+
+  /* initialise after first paint so the form appears immediately */
+  setTimeout(function () {
+    try {
+      window.RFS.init();
+      ready = true;
+      predictBtn.disabled = false;
+      message('Enter the patient variables and click “Predict”.');
+      var m = window.RFS.meta();
+      document.getElementById('footMeta').textContent =
+        'Static implementation v' + m.version + ' · ' + m.nTrees + ' trees · built ' + m.built +
+        ' · threshold ' + m.threshold;
+      if (m.threshold) threshold = m.threshold;
+    } catch (err) {
+      message('Could not load the model (' + err.message + '). Please reload the page.');
+    }
+  }, 30);
+})();
+</script>
+</body>
+</html>
