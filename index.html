@@ -93,6 +93,32 @@
   .disclaimer{font-size:12.8px;color:var(--muted);line-height:1.65;max-width:900px}
   .foot-meta{font-size:12.5px;color:#94a1ae;margin-top:12px}
 
+  /* ---- prediction history ---- */
+  .hist-top{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
+  .hist-top h3{margin:0}
+  .hist-count{font-size:12.5px;color:var(--muted)}
+  .btn-mini{font-size:12.5px;font-family:inherit;font-weight:600;padding:5px 10px;border-radius:7px;
+    border:1px solid #cfd8e1;background:#fff;color:#44515e;cursor:pointer}
+  .btn-mini:hover{background:#f3f6f9}
+  .btn-mini.danger{color:#b03a2e;border-color:#e8c8c3}
+  .btn-mini.danger:hover{background:#fdf3f2}
+  .hist-wrap{max-height:340px;overflow:auto;border:1px solid var(--line);border-radius:10px}
+  table.hist{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+  table.hist th{position:sticky;top:0;z-index:1;background:#f7f9fb;text-align:left;font-weight:600;
+    color:#5a6673;padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+  table.hist td{padding:7px 10px;border-bottom:1px solid #eff2f5;white-space:nowrap}
+  table.hist tr:last-child td{border-bottom:none}
+  table.hist tbody tr:hover td{background:#fafcfd}
+  .hist-p{font-weight:700}
+  .hist-p.high{color:var(--high)}
+  .hist-p.low{color:var(--low)}
+  .link-btn{background:none;border:none;font-family:inherit;font-size:12.5px;font-weight:600;
+    color:var(--accent);cursor:pointer;padding:0 8px 0 0}
+  .link-btn.del{color:#9aa5b1}
+  .link-btn.del:hover{color:var(--high)}
+  .hist-empty{padding:18px 14px;color:var(--muted);font-size:13.5px}
+  .privacy-note{font-size:12px;color:var(--muted);margin-top:10px;line-height:1.6}
+
   @media print{
     body{background:#fff}
     .actions,footer .foot-meta{display:none}
@@ -233,6 +259,22 @@
       </section>
 
       <section class="card">
+        <div class="hist-top">
+          <h3>Prediction history</h3>
+          <span class="hist-count" id="histCount"></span>
+        </div>
+        <div style="display:flex;gap:8px;margin-bottom:10px">
+          <button type="button" class="btn-mini" id="histExport">Export CSV</button>
+          <button type="button" class="btn-mini danger" id="histClear">Clear all</button>
+        </div>
+        <div class="hist-wrap" id="historyBody"></div>
+        <div class="privacy-note">
+          Records are stored only in this browser (localStorage) and are never transmitted.
+          Do not enter patient identifiers anywhere on this page.
+        </div>
+      </section>
+
+      <section class="card">
         <details>
           <summary>Model details</summary>
           <p>Ensemble of 5 random forest models, each grown with 1,000 trees (5,000 trees in total).
@@ -241,8 +283,9 @@
              development cohort.</p>
           <p>Discrimination: training set AUC 0.899, test set AUC 0.807. Observed RFS rate in the
              development cohort: 40.0%.</p>
-          <p>This page evaluates the model entirely in your browser. No input is transmitted or stored
-             anywhere.</p>
+          <p>This page evaluates the model entirely in your browser. No input is transmitted to any
+             server; the prediction history is kept only in this browser's local storage and can be
+             cleared at any time.</p>
         </details>
       </section>
     </div>
@@ -363,9 +406,7 @@
 
   function signature(raw) { return NUMERIC.concat(SELECTS).map(function (k) { return raw[k]; }).join('|'); }
 
-  form.addEventListener('submit', function (ev) {
-    ev.preventDefault();
-    if (!ready) return;
+  function runPredict() {
     var raw = readInputs();
     var bad = validate(raw);
     if (bad.length) { renderError(bad); lastSig = null; return; }
@@ -377,10 +418,17 @@
       threshold = pred.threshold;
       render(pred);
       lastSig = signature(raw);
+      histAdd(raw, pred);
     } catch (err) {
       renderError(['Prediction failed: ' + err.message]);
       lastSig = null;
     }
+  }
+
+  form.addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    if (!ready) return;
+    runPredict();
   });
 
   form.addEventListener('input', function () {
@@ -400,6 +448,163 @@
     else message('Loading model…');
   });
 
+  /* ---------------------------------------------------------------------
+   * Prediction history — browser-local only (localStorage).
+   * Nothing is ever sent to a server. Capped at HIST_MAX records.
+   * --------------------------------------------------------------------- */
+  var HIST_KEY = 'rfs.history.v1';
+  var HIST_MAX = 100;
+  var MODEL_VERSION = '';
+
+  function histLoad() {
+    try {
+      if (typeof localStorage === 'undefined' || !localStorage) return null;
+      var raw = localStorage.getItem(HIST_KEY);
+      return raw ? JSON.parse(raw) : [];
+    } catch (e) { return null; }
+  }
+
+  function histSave(list) {
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage) {
+        localStorage.setItem(HIST_KEY, JSON.stringify(list));
+      }
+    } catch (e) { /* quota exceeded or private mode: history silently disabled */ }
+  }
+
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  function fmtTime(ts) {
+    var d = new Date(ts);
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) +
+           ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  }
+
+  function histAdd(raw, pred) {
+    var list = histLoad();
+    if (list === null) return;
+    var v = {};
+    NUMERIC.concat(SELECTS).forEach(function (k) { v[k] = raw[k]; });
+    list.push({ t: Date.now(), p: pred.p, lo: pred.lo, hi: pred.hi,
+                high: pred.high, thr: pred.threshold, v: v });
+    while (list.length > HIST_MAX) list.shift();
+    histSave(list);
+    histRender();
+  }
+
+  function histRender() {
+    var body = document.getElementById('historyBody');
+    var count = document.getElementById('histCount');
+    if (!body) return;
+    var list = histLoad();
+    if (list === null) {
+      if (count) count.textContent = '';
+      body.innerHTML = '<div class="hist-empty">This browser blocks local storage, so ' +
+                       'predictions cannot be recorded here.</div>';
+      return;
+    }
+    if (count) {
+      count.textContent = list.length ? list.length + (list.length === 1 ? ' record' : ' records') : '';
+    }
+    if (!list.length) {
+      body.innerHTML = '<div class="hist-empty">No predictions yet. Every prediction you run ' +
+                       'is added here automatically.</div>';
+      return;
+    }
+    var rows = '';
+    for (var i = list.length - 1; i >= 0; i--) {
+      var r = list[i], cls = r.high ? 'high' : 'low';
+      rows += '<tr>' +
+        '<td>' + fmtTime(r.t) + '</td>' +
+        '<td><span class="hist-p ' + cls + '">' + fmtPct(r.p) + '</span></td>' +
+        '<td><span class="chip ' + cls + '">' + (r.high ? 'High' : 'Low') + '</span></td>' +
+        '<td>' + fmtPct(r.lo) + ' – ' + fmtPct(r.hi) + '</td>' +
+        '<td><button type="button" class="link-btn" data-act="load" data-i="' + i + '">Load</button>' +
+        '<button type="button" class="link-btn del" data-act="del" data-i="' + i + '" ' +
+        'title="Delete this record">&times;</button></td>' +
+        '</tr>';
+    }
+    body.innerHTML =
+      '<table class="hist"><thead><tr><th>Time</th><th>Risk</th><th>Category</th>' +
+      '<th>Range across models</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>';
+  }
+
+  function histRestore(i) {
+    var list = histLoad();
+    if (!list || !list[i]) return;
+    var v = list[i].v;
+    SELECTS.forEach(function (k) { if (v[k] !== undefined) $(k).value = v[k]; });
+    NUMERIC.forEach(function (k) { if (v[k] !== undefined) $(k).value = v[k]; });
+    runPredict();
+    if (typeof window.scrollTo === 'function') window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function csvCell(x) {
+    var s = (x === undefined || x === null) ? '' : String(x);
+    return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  }
+
+  function histExport() {
+    var list = histLoad();
+    if (!list || !list.length) return;
+    var head = ['timestamp', 'probability_pct', 'risk_category', 'range_low_pct',
+                'range_high_pct', 'cutoff', 'insulin', 'antibiotic', 'nutrition', 'calorie',
+                'nrs2002', 'apache', 'sofa', 'phosphate_pre', 'albumin_pre',
+                'potassium_post', 'albumin_post', 'model_version'];
+    var lines = [head.join(',')];
+    list.forEach(function (r) {
+      var v = r.v;
+      lines.push([fmtTime(r.t), (r.p * 100).toFixed(1), r.high ? 'High' : 'Low',
+        (r.lo * 100).toFixed(1), (r.hi * 100).toFixed(1), r.thr,
+        v.insulin, v.antibiotic, v.nutrition, v.calorie,
+        v.nrs2002, v.apache, v.sofa, v.phosphatePre, v.albuminPre,
+        v.potassiumPost, v.albuminPost, MODEL_VERSION].map(csvCell).join(','));
+    });
+    var blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = 'rfs-predictions-' + fmtTime(Date.now()).slice(0, 10) + '.csv';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+  }
+
+  var histBody = document.getElementById('historyBody');
+  if (histBody && histBody.addEventListener) {
+    histBody.addEventListener('click', function (ev) {
+      var t = ev.target;
+      while (t && t !== histBody && !(t.getAttribute && t.getAttribute('data-act'))) {
+        t = t.parentNode;
+      }
+      if (!t || !t.getAttribute) return;
+      var act = t.getAttribute('data-act');
+      if (!act) return;
+      var i = Number(t.getAttribute('data-i'));
+      if (act === 'load') { histRestore(i); return; }
+      if (act === 'del') {
+        var list = histLoad();
+        if (!list) return;
+        list.splice(i, 1);
+        histSave(list);
+        histRender();
+      }
+    });
+  }
+  var histExportBtn = document.getElementById('histExport');
+  if (histExportBtn) histExportBtn.addEventListener('click', histExport);
+  var histClearBtn = document.getElementById('histClear');
+  if (histClearBtn) {
+    histClearBtn.addEventListener('click', function () {
+      var list = histLoad();
+      if (!list || !list.length) return;
+      if (typeof confirm === 'function' &&
+          !confirm('Delete all ' + list.length + ' saved predictions from this browser?')) return;
+      histSave([]);
+      histRender();
+    });
+  }
+
   /* initialise after first paint so the form appears immediately */
   setTimeout(function () {
     try {
@@ -412,6 +617,8 @@
         'Static implementation v' + m.version + ' · ' + m.nTrees + ' trees · built ' + m.built +
         ' · threshold ' + m.threshold;
       if (m.threshold) threshold = m.threshold;
+      MODEL_VERSION = m.version || '';
+      histRender();
     } catch (err) {
       message('Could not load the model (' + err.message + '). Please reload the page.');
     }
